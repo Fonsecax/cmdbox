@@ -37,18 +37,54 @@ Save it once, then search it in a few keystrokes, copy it or run it.
 
 ## Installation
 
-Requires stable Rust (edition 2024, so Rust 1.85+) and a C compiler (used by the bundled
-SQLite).
+Requirements:
+
+- Stable Rust, edition 2024 (Rust 1.85 or newer). If you do not have Rust yet:
+  `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` and open a new terminal.
+- A C compiler (`gcc` or `clang`) and `make`, used to build the bundled SQLite. On Fedora:
+  `sudo dnf install gcc`; on Debian/Ubuntu: `sudo apt install build-essential`.
+
+Install straight from git:
 
 ```sh
-# straight from git
-cargo install --git https://github.com/Fonsecax/cmdbox
+cargo install --git https://github.com/Fonsecax/cmdbox --locked
+```
 
-# or from a local clone
+Or from a local clone:
+
+```sh
 git clone https://github.com/Fonsecax/cmdbox
 cd cmdbox
-cargo install --path .
+cargo install --path . --locked
 ```
+
+`--locked` is optional; it builds with the exact dependency versions in `Cargo.lock`.
+
+### Updating and uninstalling
+
+`cargo install` refuses to overwrite a version that is already installed:
+
+```text
+Ignored package `cmdbox v0.1.0` is already installed, use --force to override
+```
+
+That is expected when you already have `cmdbox` 0.1.0 (also if you installed it earlier from a
+local clone). Reinstall with:
+
+```sh
+cargo install --git https://github.com/Fonsecax/cmdbox --locked --force
+```
+
+Once releases bump the version in `Cargo.toml`, a plain `cargo install --git ...` upgrades
+without `--force`. To remove cmdbox: `cargo uninstall cmdbox`.
+
+### If `cmdbox` is not found
+
+Cargo installs into `~/.cargo/bin`. The rustup installer adds that directory to your `PATH`
+in your shell's startup file, so a terminal opened after installing Rust already finds it. In
+a terminal that was open before, run `source "$HOME/.cargo/env"` once. If cargo prints
+`be sure to add .../.cargo/bin to your PATH`, the install itself still succeeded — add
+`export PATH="$HOME/.cargo/bin:$PATH"` to your `~/.bashrc` or `~/.zshrc`.
 
 To build without installing: `cargo build --release` and copy `target/release/cmdbox`
 somewhere on your `PATH`.
