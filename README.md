@@ -1,0 +1,230 @@
+# cmdbox
+
+**CLI/TUI for the commands and snippets you always forget.**
+
+[![CI](https://github.com/Fonsecax/cmdbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Fonsecax/cmdbox/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
+"Which command was it again to pull the image from GHCR / switch branches / run the tests?"
+Save it once, then search it in a few keystrokes, copy it or run it.
+
+![cmdbox demo](assets/demo.gif)
+
+<sub>Recorded from a real session; regenerate it with [`vhs demo.tape`](demo.tape).</sub>
+
+## Features
+
+- **Full-text search with SQLite FTS5.** Every word you type is matched as a prefix against
+  the title, the command and its tags. Accents are ignored, so `configuracao` finds
+  `Configuração de rede`.
+- **Relevance ranking with `bm25()`.** A hit in the title weighs more than a hit in the tags,
+  which weighs more than a hit in the command; ties are broken by how often you used the
+  snippet.
+- **Safe queries.** `ghcr.io`, `--force`, `"quotes"`, `AND`, `OR`, `a:b` and stray punctuation
+  are all fine: input is tokenized and quoted before it reaches FTS5, never interpolated raw.
+- **Copy or run.** `cmdbox run <id|query>` executes the command in your shell; the TUI copies
+  it to the clipboard with `Enter` or runs it with `Ctrl-R`.
+- **TUI with live filtering.** Type to narrow the list, arrow keys to pick, preview pane with
+  the command, tags and usage count.
+- **Pipe-friendly.** `find --json` prints a plain JSON array for `jq`; `find --cmd-only` prints
+  bare commands.
+- **Import from your shell history.** Pulls unique, non-trivial commands from
+  `~/.bash_history` (or `$HISTFILE`) and tags them `history`.
+- **JSON export/import.** Versioned, idempotent (commands already present are skipped), so it
+  doubles as a backup format.
+- **Single binary, local data.** One SQLite file under XDG directories, an optional TOML
+  config, no network, no daemon.
+
+## Installation
+
+Requires stable Rust (edition 2024, so Rust 1.85+) and a C compiler (used by the bundled
+SQLite).
+
+```sh
+# straight from git
+cargo install --git https://github.com/Fonsecax/cmdbox
+
+# or from a local clone
+git clone https://github.com/Fonsecax/cmdbox
+cd cmdbox
+cargo install --path .
+```
+
+To build without installing: `cargo build --release` and copy `target/release/cmdbox`
+somewhere on your `PATH`.
+
+## Usage
+
+```sh
+# Save snippets (repeat -t for more tags; use `--` before commands starting with `-`)
+cmdbox add "Pull image from GHCR" "docker pull ghcr.io/org/app:latest" -t docker -t ghcr
+cmdbox add "List remote branches" "git branch -r" -t git
+cmdbox add "Run the test suite" "cargo test --workspace" -t rust
+
+# Search: table for humans...
+$ cmdbox find ghcr
+1  Pull image from GHCR  docker pull ghcr.io/org/app:latest
+
+# ...JSON for scripts...
+$ cmdbox find ghcr --json | jq -r '.[0].cmd'
+docker pull ghcr.io/org/app:latest
+
+# ...or just the command, ready to pipe
+$ cmdbox find docker --cmd-only --limit 1
+docker pull ghcr.io/org/app:latest
+
+# Filter by exact tag
+cmdbox find --tag git
+
+# Run by id, or by words that identify exactly one snippet
+cmdbox run 1
+cmdbox run ghcr pull
+
+# Open the TUI (same as running `cmdbox` with no subcommand)
+cmdbox
+```
+
+### Running snippets safely
+
+- `cmdbox run 12` runs snippet 12.
+- `cmdbox run some words` runs the snippet only if the query matches **exactly one** snippet.
+  With several matches nothing is executed: the candidates are listed on stderr and the exit
+  code is `2`. With no match the exit code is `1`.
+- The command runs through `$SHELL -c` (or `shell` from the config file) with inherited
+  stdio, and `cmdbox run` exits with the command's own exit code (`128 + signal` if it is
+  killed by a signal).
+- `use_count` is incremented when the snippet is executed, which feeds the tie-breaking and
+  the default "most used first" ordering.
+
+### TUI
+
+| Key | Action |
+| --- | --- |
+| *type* | Narrow the list (incremental full-text filter) |
+| `↑` / `↓` (or `Ctrl-P` / `Ctrl-N`, `Tab`) | Move the selection (wraps around) |
+| `Enter` | Copy the command to the clipboard and quit |
+| `Ctrl-R` | Leave the TUI, run the command, wait for `Enter`, come back |
+| `Esc` | Clear the filter; with an empty filter, quit |
+| `Backspace` | Delete the last filter character |
+| `Ctrl-C` | Quit |
+
+If no clipboard is available (for example over SSH without X11/Wayland), `Enter` prints the
+command after leaving the TUI and warns on stderr instead.
+
+## Importing
+
+### Bash history
+
+```sh
+cmdbox import history                  # $HISTFILE, else ~/.bash_history
+cmdbox import history --file ./hist    # explicit file
+cmdbox import history --dry-run        # list what would be imported, touch nothing
+cmdbox import history --all            # also keep trivial commands (ls, cd, pwd, ...)
+```
+
+The parser skips blank lines, timestamps (`#1700000000`), histignore markers (`#+...`),
+comments, duplicates, commands already in the database, and by default the noise list
+`ls, ll, la, cd, pwd, clear, exit, history, logout, reset` plus bare `VAR=value`
+assignments. Imported snippets get the tag `history` and the command as title.
+Non-UTF-8 bytes are replaced rather than rejected.
+
+### JSON export/import
+
+```sh
+cmdbox export > backup.json
+cmdbox export -o backup.json
+cmdbox import json backup.json
+```
+
+```json
+{
+  "version": 1,
+  "exported_at": 1798410578,
+  "snippets": [
+    {
+      "title": "Pull image from GHCR",
+      "cmd": "docker pull ghcr.io/org/app:latest",
+      "tags": ["docker", "ghcr"],
+      "use_count": 3,
+      "updated_at": 1798410578
+    }
+  ]
+}
+```
+
+- `find --json` emits the stored snippets as a plain array (`id`, `title`, `cmd`, `tags`,
+  `use_count`, `updated_at`).
+- Ids are not exported. `tags`, `use_count` and `updated_at` are optional when importing by
+  hand. Only `"version": 1` is accepted; anything else is an error.
+- Importing is idempotent: snippets whose `cmd` already exists are skipped, invalid entries
+  (empty title or command) are counted and skipped.
+
+## How search works
+
+Snippets live in `snippets(id, title, cmd, tags, use_count, updated_at)` where `tags` is a
+normalized comma-separated list (trimmed, lowercased, deduplicated). An external-content FTS5
+table indexes `title`, `cmd` and `tags` with `tokenize = 'unicode61 remove_diacritics 2'`, kept
+in sync by `AFTER INSERT`, `AFTER DELETE` and `AFTER UPDATE OF title, cmd, tags` triggers (so
+bumping `use_count` does not rebuild the index row).
+
+A search for `git branch` becomes the FTS5 expression `"git"* AND "branch"*`: every
+alphanumeric run in your input is a quoted prefix term, all of them must match. Results are
+ordered by `bm25(snippets_fts, 10.0, 1.0, 5.0)` (title 10, command 1, tags 5), then
+`use_count DESC`, then `updated_at DESC`. A query with no searchable characters lists the most
+used snippets first.
+
+This is prefix-based full-text search, **not** typo-tolerant fuzzy matching: `ghcr` finds
+`ghcr.io`, but `ghrc` does not.
+
+## Data and configuration
+
+| What | Where |
+| --- | --- |
+| Database | `$XDG_DATA_HOME/cmdbox/cmdbox.db` (default `~/.local/share/cmdbox/cmdbox.db`) |
+| Config | `$XDG_CONFIG_HOME/cmdbox/config.toml` (default `~/.config/cmdbox/config.toml`) |
+| `CMDBOX_DB` | Overrides the database path |
+| `CMDBOX_CONFIG` | Overrides the config file path |
+| `$HISTFILE` | History file used by `import history` when `--file` is not given |
+
+All optional — `config.toml` may be empty or absent:
+
+```toml
+# Shell used by `cmdbox run` and the TUI's Ctrl-R. Defaults to $SHELL, then /bin/sh.
+shell = "/bin/bash"
+
+# Where to keep the database (a leading ~ is expanded). CMDBOX_DB wins over this.
+db_path = "~/sync/cmdbox.db"
+```
+
+The database uses WAL mode, so CLI commands and the TUI can run at the same time. Schema
+changes are applied automatically and tracked with `PRAGMA user_version`; opening a database
+written by a newer cmdbox is refused with a clear error.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success (including "no results" for `find`, which still prints `[]` with `--json`) |
+| `1` | Error, or `run` found no matching snippet / id |
+| `2` | `run` query is ambiguous; candidates are listed on stderr |
+| other | `run` propagates the executed command's exit code |
+
+## Development
+
+```sh
+cargo test --locked            # unit tests + end-to-end CLI tests
+cargo clippy --all-targets --locked -- -D warnings
+cargo fmt --all -- --check
+```
+
+CI runs formatting, clippy, tests and a release build on Linux and macOS for every push and
+pull request. Tests never touch your real database: unit tests use in-memory SQLite or
+`tempfile`, and the CLI tests point `CMDBOX_DB`/`CMDBOX_CONFIG` at a temporary directory.
+
+The demo GIF is `assets/demo.gif`. `demo.tape` is a [VHS](https://github.com/charmbracelet/vhs)
+script that reproduces the same sequence against a throwaway database.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.
