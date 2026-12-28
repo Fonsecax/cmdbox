@@ -57,9 +57,14 @@ cmdbox --version
 | Linux aarch64, glibc | `aarch64-unknown-linux-gnu` |
 | macOS, universal (Apple Silicon and Intel) | `universal-apple-darwin` |
 
-Each archive contains the `cmdbox` binary and both license files. A matching `.sha256`
-file is published next to every archive (`sha256sum -c cmdbox-...tar.gz.sha256`). On macOS
-the binary is not notarized, so the first run may need
+Each archive contains the `cmdbox` binary and both license files. A checksum file with the
+same name (minus `.tar.gz`) is published next to every archive:
+
+```sh
+sha256sum -c cmdbox-v0.1.0-x86_64-unknown-linux-gnu.sha256
+```
+
+On macOS the binary is not notarized, so the first run may need
 `xattr -d com.apple.quarantine ./cmdbox`. Make sure `~/.local/bin` is on your `PATH`.
 
 ### From source
