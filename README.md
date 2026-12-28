@@ -3,14 +3,16 @@
 **CLI/TUI for the commands and snippets you always forget.**
 
 [![CI](https://github.com/Fonsecax/cmdbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Fonsecax/cmdbox/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Fonsecax/cmdbox)](https://github.com/Fonsecax/cmdbox/releases/latest)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 "Which command was it again to pull the image from GHCR / switch branches / run the tests?"
 Save it once, then search it in a few keystrokes, copy it or run it.
 
-![cmdbox demo](assets/demo.gif)
+![cmdbox demo](https://raw.githubusercontent.com/Fonsecax/cmdbox/main/assets/demo.gif)
 
-<sub>Recorded from a real session; regenerate it with [`vhs demo.tape`](demo.tape).</sub>
+<sub>Recorded from a real session; regenerate it with
+[`vhs demo.tape`](https://github.com/Fonsecax/cmdbox/blob/main/demo.tape).</sub>
 
 ## Features
 
@@ -36,6 +38,31 @@ Save it once, then search it in a few keystrokes, copy it or run it.
   config, no network, no daemon.
 
 ## Installation
+
+### Prebuilt binaries
+
+No Rust toolchain needed. Download the archive for your platform from the
+[latest release](https://github.com/Fonsecax/cmdbox/releases/latest) and unpack it:
+
+```sh
+tar -xzf cmdbox-*-x86_64-unknown-linux-gnu.tar.gz
+install -Dm755 cmdbox ~/.local/bin/cmdbox
+cmdbox --version
+```
+
+| Platform | Target in the archive name |
+| --- | --- |
+| Linux x86_64, glibc (Fedora, Ubuntu, Debian, ...) | `x86_64-unknown-linux-gnu` |
+| Linux x86_64, static musl (works on any distro, e.g. Alpine) | `x86_64-unknown-linux-musl` |
+| Linux aarch64, glibc | `aarch64-unknown-linux-gnu` |
+| macOS, universal (Apple Silicon and Intel) | `universal-apple-darwin` |
+
+Each archive contains the `cmdbox` binary and both license files. A matching `.sha256`
+file is published next to every archive (`sha256sum -c cmdbox-...tar.gz.sha256`). On macOS
+the binary is not notarized, so the first run may need
+`xattr -d com.apple.quarantine ./cmdbox`. Make sure `~/.local/bin` is on your `PATH`.
+
+### From source
 
 Requirements:
 
@@ -260,7 +287,17 @@ pull request. Tests never touch your real database: unit tests use in-memory SQL
 The demo GIF is `assets/demo.gif`. `demo.tape` is a [VHS](https://github.com/charmbracelet/vhs)
 script that reproduces the same sequence against a throwaway database.
 
+### Releasing
+
+Releases follow [Semantic Versioning](https://semver.org/) and every user-visible change is
+listed in [CHANGELOG.md](CHANGELOG.md) under `Unreleased`. To cut a release: bump the version
+in `Cargo.toml`, move the changelog entries under the new version heading, commit, then push a
+tag (`git tag vX.Y.Z && git push origin vX.Y.Z`). The
+[Release workflow](.github/workflows/release.yml) creates the GitHub Release with the matching
+changelog section as notes and uploads the prebuilt archives and checksums.
+
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
+Licensed under either of
+[Apache License, Version 2.0](https://github.com/Fonsecax/cmdbox/blob/main/LICENSE-APACHE) or
+[MIT license](https://github.com/Fonsecax/cmdbox/blob/main/LICENSE-MIT) at your option.
