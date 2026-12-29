@@ -36,8 +36,11 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-latest
+          # Intel runner on purpose: GitHub's macOS arm64 runners are often
+          # capacity-constrained. Cross-compiling aarch64 from here still
+          # yields a universal (arm64 + x86_64) binary.
           - target: universal-apple-darwin
-            os: macos-latest
+            os: macos-15-intel
     runs-on: ${{ matrix.os }}
     permissions:
       contents: write
