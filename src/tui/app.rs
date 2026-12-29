@@ -18,6 +18,10 @@ pub enum Action {
     Copy(String),
     /// Run the snippet `(id, command)`, then come back to the TUI.
     Run(i64, String),
+    /// Edit the snippet with `id` in `$EDITOR`, then come back to the TUI.
+    Edit(i64),
+    /// Delete the snippet with `id` (the user already confirmed).
+    Delete(i64),
     Quit,
 }
 
@@ -26,6 +30,8 @@ pub struct App {
     pub query: String,
     pub results: Vec<Snippet>,
     pub selected: usize,
+    /// Id waiting for a `y`/`n` answer before being deleted.
+    pub pending_delete: Option<i64>,
 }
 
 impl App {
@@ -49,7 +55,25 @@ impl App {
     }
 
     /// Pure key handling: no terminal or database access here.
+    ///
+    /// Editing and removal use `Ctrl-E` / `Ctrl-X` instead of plain letters so
+    /// that every printable character can still be typed into the filter.
     pub fn handle_key(&mut self, key: KeyEvent) -> Action {
+        if let Some(id) = self.pending_delete {
+            return match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.pending_delete = None;
+                    Action::Delete(id)
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.pending_delete = None;
+                    Action::None
+                }
+                // Ignore everything else until the question is answered.
+                _ => Action::None,
+            };
+        }
+
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
 
@@ -59,6 +83,16 @@ impl App {
                 Some(snippet) => Action::Run(snippet.id, snippet.cmd.clone()),
                 None => Action::None,
             },
+            KeyCode::Char('e') if ctrl => match self.selected_snippet() {
+                Some(snippet) => Action::Edit(snippet.id),
+                None => Action::None,
+            },
+            KeyCode::Char('x') if ctrl => {
+                if let Some(snippet) = self.selected_snippet() {
+                    self.pending_delete = Some(snippet.id);
+                }
+                Action::None
+            }
             KeyCode::Char('p') if ctrl => {
                 self.select_previous();
                 Action::None
@@ -266,6 +300,83 @@ mod tests {
         assert!(app.query.is_empty());
         assert_eq!(app.results.len(), 3);
         assert_eq!(app.handle_key(key(KeyCode::Esc)), Action::Quit);
+    }
+
+    #[test]
+    fn ctrl_e_edits_the_selected_snippet_and_plain_letters_still_filter() {
+        let (db, mut app) = setup();
+        let expected = app.results[0].id;
+        assert_eq!(app.handle_key(ctrl('e')), Action::Edit(expected));
+
+        // 'e' and 'x' without Ctrl are filter characters, never actions.
+        let (db2, mut app2) = setup();
+        type_text(&mut app2, &db2, "test");
+        assert_eq!(app2.query, "test");
+        type_text(&mut app2, &db2, "ex");
+        assert_eq!(app2.query, "testex");
+        assert_eq!(app2.pending_delete, None);
+        assert_eq!(db.count().unwrap(), db2.count().unwrap());
+    }
+
+    #[test]
+    fn ctrl_x_asks_for_confirmation_and_y_deletes() {
+        let (_db, mut app) = setup();
+        let expected = app.results[1].id;
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(app.handle_key(ctrl('x')), Action::None);
+        assert_eq!(app.pending_delete, Some(expected));
+
+        // Unrelated keys are ignored while the question is open.
+        assert_eq!(app.handle_key(key(KeyCode::Char('a'))), Action::None);
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.handle_key(key(KeyCode::Down)), Action::None);
+        assert_eq!(app.selected, 1, "selection does not move while confirming");
+        assert_eq!(app.pending_delete, Some(expected));
+        assert_eq!(app.query, "");
+
+        assert_eq!(
+            app.handle_key(key(KeyCode::Char('y'))),
+            Action::Delete(expected)
+        );
+        assert_eq!(app.pending_delete, None);
+    }
+
+    #[test]
+    fn ctrl_x_can_be_cancelled_with_n_or_esc_and_uppercase_y_confirms() {
+        let (_db, mut app) = setup();
+        let first = app.results[0].id;
+
+        app.handle_key(ctrl('x'));
+        assert_eq!(app.handle_key(key(KeyCode::Char('n'))), Action::None);
+        assert_eq!(app.pending_delete, None);
+
+        app.handle_key(ctrl('x'));
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), Action::None);
+        assert_eq!(app.pending_delete, None);
+        assert_eq!(
+            app.query, "",
+            "Esc cancels the prompt instead of clearing the filter"
+        );
+        assert_eq!(app.results.len(), 3);
+
+        app.handle_key(ctrl('x'));
+        assert_eq!(app.handle_key(key(KeyCode::Char('N'))), Action::None);
+        assert_eq!(app.pending_delete, None);
+
+        app.handle_key(ctrl('x'));
+        assert_eq!(
+            app.handle_key(key(KeyCode::Char('Y'))),
+            Action::Delete(first)
+        );
+    }
+
+    #[test]
+    fn edit_and_delete_need_a_selected_snippet() {
+        let (db, mut app) = setup();
+        type_text(&mut app, &db, "zzzz");
+        assert_eq!(app.handle_key(ctrl('e')), Action::None);
+        assert_eq!(app.handle_key(ctrl('x')), Action::None);
+        assert_eq!(app.pending_delete, None);
     }
 
     #[test]

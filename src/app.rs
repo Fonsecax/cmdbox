@@ -1,22 +1,23 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::cli::{Cli, Command, ImportSource};
 use crate::config::{self, Config};
 use crate::db::Db;
+use crate::edit::{self, SnippetEdit};
 use crate::history;
-use crate::model::{Snippet, truncate_chars};
+use crate::model::{Snippet, normalize_tags, truncate_chars};
 use crate::run;
 use crate::transfer;
 use crate::tui;
 
 /// Execute the parsed CLI, returning the process exit code.
 ///
-/// Exit codes: `0` success, `1` error / no match, `2` ambiguous `run` target.
+/// Exit codes: `0` success, `1` error / no match, `2` ambiguous `run`/`copy` target.
 pub fn dispatch(cli: Cli) -> Result<ExitCode> {
     let config = Config::load()?;
     match cli.command {
@@ -37,6 +38,15 @@ pub fn dispatch(cli: Cli) -> Result<ExitCode> {
             cmd_only,
         ),
         Some(Command::Run { target }) => cmd_run(&config, &target),
+        Some(Command::Copy { target }) => cmd_copy(&config, &target),
+        Some(Command::Edit {
+            id,
+            title,
+            cmd,
+            tags,
+            untag,
+        }) => cmd_edit(&config, id, title.as_deref(), cmd.as_deref(), &tags, &untag),
+        Some(Command::Rm { id, yes }) => cmd_rm(&config, id, yes),
         Some(Command::Import { source }) => match source {
             ImportSource::History { file, dry_run, all } => {
                 cmd_import_history(&config, file.as_deref(), dry_run, all)
@@ -142,17 +152,14 @@ fn resolve_target(db: &Db, target: &[String]) -> Result<Resolved> {
     }
 }
 
-fn cmd_run(config: &Config, target: &[String]) -> Result<ExitCode> {
-    let db = open_db(config)?;
-    match resolve_target(&db, target)? {
-        Resolved::One(snippet) => {
-            let code = run::run_command(&snippet.cmd, config.shell.as_deref())?;
-            db.increment_use(snippet.id)?;
-            Ok(ExitCode::from((code & 0xff) as u8))
-        }
+/// Resolve a `run`/`copy` target. On failure, reports the problem (and the
+/// candidates, when ambiguous) and returns the exit code to use instead.
+fn resolve_or_fail(db: &Db, target: &[String]) -> Result<std::result::Result<Snippet, ExitCode>> {
+    match resolve_target(db, target)? {
+        Resolved::One(snippet) => Ok(Ok(snippet)),
         Resolved::None(message) => {
             eprintln!("error: {message}");
-            Ok(ExitCode::from(1))
+            Ok(Err(ExitCode::from(1)))
         }
         Resolved::Many(candidates) => {
             eprintln!(
@@ -166,9 +173,123 @@ fn cmd_run(config: &Config, target: &[String]) -> Result<ExitCode> {
                     candidate.id, candidate.title, candidate.cmd
                 );
             }
-            Ok(ExitCode::from(2))
+            Ok(Err(ExitCode::from(2)))
         }
     }
+}
+
+fn cmd_run(config: &Config, target: &[String]) -> Result<ExitCode> {
+    let db = open_db(config)?;
+    let snippet = match resolve_or_fail(&db, target)? {
+        Ok(snippet) => snippet,
+        Err(code) => return Ok(code),
+    };
+    let code = run::run_command(&snippet.cmd, config.shell.as_deref())?;
+    db.increment_use(snippet.id)?;
+    Ok(ExitCode::from((code & 0xff) as u8))
+}
+
+fn cmd_copy(config: &Config, target: &[String]) -> Result<ExitCode> {
+    let db = open_db(config)?;
+    let snippet = match resolve_or_fail(&db, target)? {
+        Ok(snippet) => snippet,
+        Err(code) => return Ok(code),
+    };
+
+    // Always print the command so it can be pasted even when no clipboard is available.
+    println!("{}", snippet.cmd);
+    if let Err(err) = copy_to_clipboard(&snippet.cmd) {
+        eprintln!(
+            "warning: clipboard unavailable ({err}); the command was printed to stdout instead"
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn copy_to_clipboard(cmd: &str) -> std::result::Result<(), String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(cmd))
+        .map_err(|err| err.to_string())
+}
+
+fn cmd_edit(
+    config: &Config,
+    id: i64,
+    title: Option<&str>,
+    cmd: Option<&str>,
+    add_tags: &[String],
+    remove_tags: &[String],
+) -> Result<ExitCode> {
+    let db = open_db(config)?;
+    let snippet = db
+        .get(id)?
+        .with_context(|| format!("no snippet with id {id}"))?;
+    let before = SnippetEdit::from_snippet(&snippet);
+    let has_flags =
+        title.is_some() || cmd.is_some() || !add_tags.is_empty() || !remove_tags.is_empty();
+
+    let after = if has_flags {
+        let mut next = before.clone();
+        if let Some(title) = title {
+            next.title = title.to_string();
+        }
+        if let Some(cmd) = cmd {
+            next.cmd = cmd.to_string();
+        }
+        for tag in add_tags {
+            for tag in normalize_tags([tag.clone()]) {
+                if !next.tags.contains(&tag) {
+                    next.tags.push(tag);
+                }
+            }
+        }
+        for tag in remove_tags {
+            for tag in normalize_tags([tag.clone()]) {
+                next.tags.retain(|existing| existing != &tag);
+            }
+        }
+        next.validate()?
+    } else {
+        let template = edit::to_template(&before);
+        let raw = edit::open_editor(&template)?;
+        edit::from_template(&raw)?
+    };
+
+    if after == before {
+        println!("No changes to snippet #{id}.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    db.update(id, &after.title, &after.cmd, &after.tags)?;
+    println!("Updated #{id}: {}", after.title);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_rm(config: &Config, id: i64, yes: bool) -> Result<ExitCode> {
+    let db = open_db(config)?;
+    let snippet = db
+        .get(id)?
+        .with_context(|| format!("no snippet with id {id}"))?;
+
+    if !yes {
+        if !io::stdin().is_terminal() {
+            bail!("refusing to remove snippet #{id} without --yes (stdin is not a terminal)");
+        }
+        eprint!(
+            "Remove #{} `{}` — {}? [y/N] ",
+            snippet.id, snippet.title, snippet.cmd
+        );
+        io::stderr().flush()?;
+        let mut answer = String::new();
+        io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+            println!("Cancelled.");
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+
+    db.delete(id)?;
+    println!("Removed #{}: {}", snippet.id, snippet.title);
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_import_history(

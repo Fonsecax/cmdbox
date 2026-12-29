@@ -7,6 +7,32 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+### Added
+
+- `cmdbox edit <id>`: change `--title`, `--cmd`, add tags with `-t/--tag` and remove them
+  with `--untag`; with no flags it opens `$VISUAL`/`$EDITOR` on a TOML template of the snippet
+  (multi-line commands supported). Invalid or unchanged edits leave the snippet untouched,
+  and `use_count` is preserved.
+- `cmdbox rm <id>` (aliases `remove`, `delete`): removes a snippet after a `[y/N]`
+  confirmation on the terminal; `--yes` skips the prompt and is required when stdin is not a
+  terminal.
+- `cmdbox copy <id|query>`: copies the snippet's command to the clipboard, using the same
+  target resolution and exit codes as `run` (unique match only; ambiguous targets list the
+  candidates and exit `2`). The command is also printed to stdout, and a warning is printed
+  on stderr when no clipboard is available. Copying does not increment `use_count`.
+- TUI: `Ctrl-E` edits the selected snippet in `$VISUAL`/`$EDITOR` and returns to the TUI;
+  `Ctrl-X` removes it after a `y`/`n` confirmation shown in the footer. `Ctrl-` combinations
+  were chosen so plain keys such as `e` and `x` keep filtering.
+- Prebuilt binary archives (Linux x86_64 glibc/musl, Linux aarch64, universal macOS) with
+  SHA-256 checksums, published by the release workflow on every version tag.
+
+### Changed
+
+- `README`: prebuilt binary install instructions, editing/removing/copying sections, updated
+  TUI key table and exit codes.
+
 ## [0.1.0] - 2026-12-27
 
 First public release.
@@ -39,5 +65,6 @@ First public release.
 - README with a recorded demo GIF and a VHS script (`demo.tape`) to regenerate it.
 - Dual license: MIT OR Apache-2.0.
 
-[Unreleased]: https://github.com/Fonsecax/cmdbox/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Fonsecax/cmdbox/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Fonsecax/cmdbox/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Fonsecax/cmdbox/releases/tag/v0.1.0

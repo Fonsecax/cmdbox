@@ -53,7 +53,11 @@ Sleep 1600ms
 Escape
 Sleep 300ms
 Type "test"
-Sleep 1800ms
+Sleep 1400ms
+Ctrl+X
+Sleep 1600ms
+Type "n"
+Sleep 700ms
 Ctrl+C
 Sleep 900ms
 Type "exit"

@@ -606,3 +606,309 @@ fn database_location_can_be_set_in_the_config_file() {
     assert!(custom_db.exists(), "config db_path must be used");
     assert!(!sandbox.db_path().exists());
 }
+
+#[test]
+fn edit_flags_update_fields_and_refresh_search() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add(
+        "Pull image",
+        "docker pull ghcr.io/org/app:latest",
+        &["docker", "ghcr"],
+    );
+
+    let stdout = sandbox.stdout(&[
+        "edit",
+        &id.to_string(),
+        "--title",
+        "Pull image from GHCR",
+        "--untag",
+        "GHCR",
+        "--tag",
+        "Registry",
+    ]);
+    assert!(
+        stdout.contains(&format!("Updated #{id}: Pull image from GHCR")),
+        "stdout: {stdout}"
+    );
+
+    let hits = sandbox.find(&["registry"]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["title"], "Pull image from GHCR");
+    assert_eq!(hits[0]["cmd"], "docker pull ghcr.io/org/app:latest");
+    assert_eq!(hits[0]["tags"], serde_json::json!(["docker", "registry"]));
+    assert!(sandbox.find(&["--tag", "ghcr"]).is_empty());
+
+    // Replacing title and command removes the old text from the index.
+    let stdout = sandbox.stdout(&[
+        "edit",
+        &id.to_string(),
+        "--title",
+        "Replaced title",
+        "--cmd",
+        "echo replaced",
+    ]);
+    assert!(
+        stdout.contains(&format!("Updated #{id}: Replaced title")),
+        "stdout: {stdout}"
+    );
+    assert!(
+        sandbox.find(&["ghcr"]).is_empty(),
+        "old title/command must be unsearchable"
+    );
+    assert_eq!(
+        sandbox.find(&["--tag", "docker"]).len(),
+        1,
+        "tags are kept when not mentioned"
+    );
+    let hits = sandbox.find(&["replaced"]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["title"], "Replaced title");
+    assert_eq!(hits[0]["cmd"], "echo replaced");
+
+    // Editing without changing anything is reported and keeps the row as is.
+    let stdout = sandbox.stdout(&["edit", &id.to_string(), "--title", "Replaced title"]);
+    assert!(stdout.contains("No changes"), "stdout: {stdout}");
+}
+
+#[test]
+fn edit_flags_validate_input_and_report_missing_ids() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add("Keep", "echo keep", &[]);
+
+    let out = sandbox.run_output(&["edit", &id.to_string(), "--title", "   "]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("title cannot be empty"));
+
+    let out = sandbox.run_output(&["edit", &id.to_string(), "--cmd", "  "]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("command cannot be empty"));
+
+    let out = sandbox.run_output(&["edit", "999", "--title", "X"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no snippet with id 999"));
+
+    // Failed edits leave the snippet untouched.
+    let hits = sandbox.find(&["keep"]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["title"], "Keep");
+    assert_eq!(hits[0]["cmd"], "echo keep");
+}
+
+#[cfg(unix)]
+fn fake_editor(sandbox: &Sandbox, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = sandbox.path("fake-editor.sh");
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_without_flags_opens_the_editor_and_saves_multiline_changes() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add("Old title", "echo old", &["old"]);
+    let seen = sandbox.path("seen.toml");
+    let editor = fake_editor(
+        &sandbox,
+        &format!(
+            "cp \"$1\" \"{}\"\nprintf 'title = \"New title\"\\ncmd = \"\"\"\\necho new\\necho second line\\n\"\"\"\\ntags = [\"New\", \"#new\"]\\n' > \"$1\"",
+            seen.display()
+        ),
+    );
+
+    let out = sandbox
+        .cmd()
+        .env("EDITOR", &editor)
+        .env_remove("VISUAL")
+        .args(["edit", &id.to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!("Updated #{id}: New title")),
+        "stdout: {stdout}"
+    );
+
+    // The editor received a TOML template seeded with the current snippet.
+    let seed = fs::read_to_string(&seen).unwrap();
+    assert!(
+        seed.contains("# Edit the snippet"),
+        "header comment:\n{seed}"
+    );
+    assert!(
+        seed.contains("title = \"Old title\""),
+        "seed title:\n{seed}"
+    );
+    assert!(seed.contains("cmd = \"echo old\""), "seed cmd:\n{seed}");
+    assert!(seed.contains("\"old\""), "seed tags:\n{seed}");
+
+    let hits = sandbox.find(&["second"]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["title"], "New title");
+    assert_eq!(hits[0]["cmd"], "echo new\necho second line");
+    assert_eq!(hits[0]["tags"], serde_json::json!(["new"]));
+    assert!(
+        sandbox.find(&["echo", "old"]).is_empty(),
+        "old command left the index"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_left_unchanged_or_invalid_keeps_the_snippet() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add("Old title", "echo old", &["old"]);
+
+    // Editor that changes nothing.
+    let noop = fake_editor(&sandbox, "true");
+    let out = sandbox
+        .cmd()
+        .env("EDITOR", &noop)
+        .env_remove("VISUAL")
+        .args(["edit", &id.to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No changes"));
+
+    // Editor that writes an empty title.
+    let bad = fake_editor(
+        &sandbox,
+        "printf 'title = \"\"\\ncmd = \"echo x\"\\n' > \"$1\"",
+    );
+    let out = sandbox
+        .cmd()
+        .env("EDITOR", &bad)
+        .env_remove("VISUAL")
+        .args(["edit", &id.to_string()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("title cannot be empty"));
+
+    // Editor that fails.
+    let failing = fake_editor(&sandbox, "exit 3");
+    let out = sandbox
+        .cmd()
+        .env("EDITOR", &failing)
+        .env_remove("VISUAL")
+        .args(["edit", &id.to_string()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("left unchanged"));
+
+    let hits = sandbox.find(&["old"]);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["title"], "Old title");
+    assert_eq!(hits[0]["cmd"], "echo old");
+}
+
+#[test]
+fn rm_requires_yes_without_a_terminal_and_deletes_with_it() {
+    let sandbox = Sandbox::new();
+    let keep = sandbox.add("Keep me", "echo keep", &[]);
+    let doomed = sandbox.add("Remove me", "echo remove", &[]);
+
+    let out = sandbox.run_output(&["rm", &doomed.to_string()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("without --yes"));
+    assert_eq!(
+        sandbox.find(&[]).len(),
+        2,
+        "nothing is removed without confirmation"
+    );
+
+    let stdout = sandbox.stdout(&["rm", &doomed.to_string(), "--yes"]);
+    assert!(
+        stdout.contains(&format!("Removed #{doomed}: Remove me")),
+        "stdout: {stdout}"
+    );
+    let remaining = sandbox.find(&[]);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], keep);
+    assert!(
+        sandbox.find(&["remove"]).is_empty(),
+        "deleted snippet left the index"
+    );
+
+    // Repeating the deletion is an error, and the `remove` alias works.
+    let out = sandbox.run_output(&["remove", &doomed.to_string(), "--yes"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&format!("no snippet with id {doomed}")));
+}
+
+#[test]
+fn copy_resolves_like_run_and_prints_the_command_when_clipboard_is_unavailable() {
+    let sandbox = Sandbox::new();
+    let id = sandbox.add("Echo marker", "echo cmdbox-copy-me", &[]);
+    sandbox.add("List branches", "git branch -a", &[]);
+
+    // Without any display the clipboard is unavailable even on a desktop session.
+    let out = sandbox
+        .cmd()
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .args(["copy", &id.to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "echo cmdbox-copy-me\n"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("clipboard unavailable"), "stderr: {stderr}");
+
+    // By a query that matches exactly one snippet.
+    let out = sandbox
+        .cmd()
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .args(["copy", "copy", "me"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "echo cmdbox-copy-me\n"
+    );
+
+    // Copying is not running.
+    assert_eq!(sandbox.find(&["copy"])[0]["use_count"], 0);
+
+    // Unknown and ambiguous targets fail like `run`, printing nothing to stdout.
+    let out = sandbox.run_output(&["copy", "zzzz"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no snippet matches"));
+    assert!(out.stdout.is_empty());
+
+    sandbox.add("Echo other", "echo copy-other", &["sharedzz"]);
+    sandbox.add("Echo another", "echo copy-another", &["sharedzz"]);
+    let out = sandbox.run_output(&["copy", "sharedzz"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("matches 2 snippets"), "stderr: {stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "nothing is printed when the target is ambiguous"
+    );
+}

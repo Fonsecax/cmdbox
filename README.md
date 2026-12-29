@@ -24,8 +24,12 @@ Save it once, then search it in a few keystrokes, copy it or run it.
   snippet.
 - **Safe queries.** `ghcr.io`, `--force`, `"quotes"`, `AND`, `OR`, `a:b` and stray punctuation
   are all fine: input is tokenized and quoted before it reaches FTS5, never interpolated raw.
-- **Copy or run.** `cmdbox run <id|query>` executes the command in your shell; the TUI copies
-  it to the clipboard with `Enter` or runs it with `Ctrl-R`.
+- **Copy or run.** `cmdbox run <id|query>` executes the command in your shell; `cmdbox copy`
+  puts it on the clipboard; the TUI does both with `Enter` and `Ctrl-R`.
+- **Edit and remove.** Change title, command or tags with flags (`cmdbox edit 3 --tag ops
+  --untag old`) or by editing a TOML template in your `$EDITOR` (`cmdbox edit 3`). Remove
+  snippets with `cmdbox rm 3` (asks for confirmation, `--yes` skips it). The TUI offers the
+  same through `Ctrl-E` and `Ctrl-X`.
 - **TUI with live filtering.** Type to narrow the list, arrow keys to pick, preview pane with
   the command, tags and usage count.
 - **Pipe-friendly.** `find --json` prints a plain JSON array for `jq`; `find --cmd-only` prints
@@ -61,7 +65,7 @@ Each archive contains the `cmdbox` binary and both license files. A checksum fil
 same name (minus `.tar.gz`) is published next to every archive:
 
 ```sh
-sha256sum -c cmdbox-v0.1.0-x86_64-unknown-linux-gnu.sha256
+sha256sum -c cmdbox-*-x86_64-unknown-linux-gnu.sha256
 ```
 
 On macOS the binary is not notarized, so the first run may need
@@ -148,21 +152,61 @@ cmdbox find --tag git
 cmdbox run 1
 cmdbox run ghcr pull
 
+# Copy to the clipboard (same id/query rules as run; the command is also printed to stdout)
+cmdbox copy 1
+cmdbox copy ghcr pull
+
 # Open the TUI (same as running `cmdbox` with no subcommand)
 cmdbox
 ```
 
-### Running snippets safely
+### Editing and removing snippets
+
+```sh
+# Quick changes with flags (repeat --tag / --untag as needed)
+cmdbox edit 1 --title "Pull image from GHCR" --cmd "docker pull ghcr.io/org/app:latest"
+cmdbox edit 1 --tag registry --untag ghcr
+
+# No flags: opens $VISUAL / $EDITOR on a TOML template
+cmdbox edit 1
+```
+
+The editor template looks like this (multi-line commands use `"""triple quotes"""`); saving
+an invalid file, closing the editor with an error, or leaving it unchanged all leave the
+snippet untouched:
+
+```toml
+# Edit the snippet below, save and close the editor to apply the changes.
+# title and cmd must not be empty. Use """triple quotes""" for multi-line commands.
+
+title = "Pull image from GHCR"
+cmd = "docker pull ghcr.io/org/app:latest"
+tags = ["docker", "ghcr"]
+```
+
+```sh
+cmdbox rm 3          # asks "Remove #3 `...`? [y/N]" on a terminal
+cmdbox rm 3 --yes    # no prompt; required when stdin is not a terminal
+```
+
+`rm` also answers to `remove` and `delete`. Editing and removing keep the search index in
+sync, and `edit` keeps the snippet's `use_count`. Deleting an id that does not exist is an
+error (exit code `1`).
+
+### Running and copying snippets safely
 
 - `cmdbox run 12` runs snippet 12.
 - `cmdbox run some words` runs the snippet only if the query matches **exactly one** snippet.
   With several matches nothing is executed: the candidates are listed on stderr and the exit
-  code is `2`. With no match the exit code is `1`.
+  code is `2`. With no match the exit code is `1`. `cmdbox copy` resolves its target the same
+  way and prints nothing to stdout when it fails.
 - The command runs through `$SHELL -c` (or `shell` from the config file) with inherited
   stdio, and `cmdbox run` exits with the command's own exit code (`128 + signal` if it is
   killed by a signal).
 - `use_count` is incremented when the snippet is executed, which feeds the tie-breaking and
-  the default "most used first" ordering.
+  the default "most used first" ordering. Copying does not count as a use.
+- `cmdbox copy` always prints the command to stdout, so it can still be selected and pasted
+  when no clipboard is available (it then warns on stderr).
 
 ### TUI
 
@@ -172,9 +216,15 @@ cmdbox
 | `↑` / `↓` (or `Ctrl-P` / `Ctrl-N`, `Tab`) | Move the selection (wraps around) |
 | `Enter` | Copy the command to the clipboard and quit |
 | `Ctrl-R` | Leave the TUI, run the command, wait for `Enter`, come back |
+| `Ctrl-E` | Leave the TUI, edit the selected snippet in `$VISUAL`/`$EDITOR`, come back |
+| `Ctrl-X` | Ask to remove the selected snippet; `y` confirms, `n` or `Esc` cancels |
 | `Esc` | Clear the filter; with an empty filter, quit |
 | `Backspace` | Delete the last filter character |
 | `Ctrl-C` | Quit |
+
+Editing and removal use `Ctrl-` combinations on purpose: every printable key, including `e`
+and `x`, keeps typing into the filter. While the removal question is on the footer, other
+keys are ignored until you answer `y` or `n`/`Esc`.
 
 If no clipboard is available (for example over SSH without X11/Wayland), `Enter` prints the
 command after leaving the TUI and warns on stderr instead.
@@ -272,9 +322,9 @@ written by a newer cmdbox is refused with a clear error.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success (including "no results" for `find`, which still prints `[]` with `--json`) |
-| `1` | Error, or `run` found no matching snippet / id |
-| `2` | `run` query is ambiguous; candidates are listed on stderr |
+| `0` | Success (including "no results" for `find`, which still prints `[]` with `--json`, and a cancelled `rm` prompt) |
+| `1` | Error, or `run`/`copy` found no matching snippet / id |
+| `2` | `run`/`copy` query is ambiguous; candidates are listed on stderr |
 | other | `run` propagates the executed command's exit code |
 
 ## Development

@@ -218,6 +218,42 @@ impl Db {
         Ok(())
     }
 
+    /// Replace the editable fields of a snippet and bump `updated_at`.
+    ///
+    /// `use_count` is preserved and the FTS index is refreshed by the update trigger.
+    pub fn update(&self, id: i64, title: &str, cmd: &str, tags: &[String]) -> Result<Snippet> {
+        let title = title.trim();
+        let cmd = cmd.trim();
+        if title.is_empty() {
+            bail!("title cannot be empty");
+        }
+        if cmd.is_empty() {
+            bail!("command cannot be empty");
+        }
+        let changed = self.conn.execute(
+            "UPDATE snippets SET title = ?1, cmd = ?2, tags = ?3, updated_at = ?4 WHERE id = ?5",
+            params![
+                title,
+                cmd,
+                tags_to_db(&normalize_tags(tags.iter().cloned())),
+                now_epoch(),
+                id
+            ],
+        )?;
+        if changed == 0 {
+            bail!("no snippet with id {id}");
+        }
+        self.get(id)?.context("snippet vanished right after update")
+    }
+
+    /// Delete a snippet. Returns `false` when the id does not exist.
+    pub fn delete(&self, id: i64) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM snippets WHERE id = ?1", [id])?
+            > 0)
+    }
+
     /// Every snippet, oldest first (used by `export`).
     pub fn all(&self) -> Result<Vec<Snippet>> {
         let mut stmt = self.conn.prepare_cached(
@@ -608,6 +644,87 @@ mod tests {
         assert_eq!(imported.tags, vec!["git"]);
         assert_eq!(imported.use_count, 3);
         assert_eq!(imported.updated_at, 123);
+    }
+
+    #[test]
+    fn update_replaces_fields_keeps_use_count_and_refreshes_the_index() {
+        let db = memory();
+        let snippet = add(&db, "List branches", "git branch -a", &["Git"]);
+        db.increment_use(snippet.id).unwrap();
+        db.increment_use(snippet.id).unwrap();
+        db.conn
+            .execute(
+                "UPDATE snippets SET updated_at = 0 WHERE id = ?1",
+                [snippet.id],
+            )
+            .unwrap();
+
+        let updated = db
+            .update(
+                snippet.id,
+                "  Show remotes  ",
+                "  git remote -v  ",
+                &[
+                    " GIT ".to_string(),
+                    "#remote".to_string(),
+                    "remote".to_string(),
+                ],
+            )
+            .unwrap();
+        assert_eq!(updated.id, snippet.id);
+        assert_eq!(updated.title, "Show remotes");
+        assert_eq!(updated.cmd, "git remote -v");
+        assert_eq!(updated.tags, vec!["git", "remote"]);
+        assert_eq!(updated.use_count, 2, "use_count is preserved");
+        assert!(updated.updated_at > 0, "updated_at is bumped");
+        assert_eq!(db.get(snippet.id).unwrap(), Some(updated));
+
+        // Old content is gone from the index, new content and tags are searchable.
+        assert!(db.find(Some("branch"), None, 10).unwrap().is_empty());
+        assert_eq!(
+            ids(&db.find(Some("remotes"), None, 10).unwrap()),
+            vec![snippet.id]
+        );
+        assert_eq!(
+            ids(&db.find(Some("remote"), None, 10).unwrap()),
+            vec![snippet.id]
+        );
+        assert_eq!(db.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn update_rejects_empty_fields_and_unknown_ids() {
+        let db = memory();
+        let snippet = add(&db, "Keep me", "echo keep", &[]);
+        assert!(db.update(snippet.id, "  ", "echo x", &[]).is_err());
+        assert!(db.update(snippet.id, "T", "  ", &[]).is_err());
+        let err = db.update(999, "T", "echo x", &[]).unwrap_err().to_string();
+        assert!(err.contains("no snippet with id 999"), "{err}");
+        assert_eq!(db.get(snippet.id).unwrap().unwrap().title, "Keep me");
+    }
+
+    #[test]
+    fn delete_removes_from_table_and_index_and_reports_missing_ids() {
+        let db = memory();
+        let first = add(&db, "List branches", "git branch -a", &["git"]);
+        let second = add(&db, "Show status", "git status", &["git"]);
+
+        assert!(db.delete(first.id).unwrap());
+        assert!(!db.delete(first.id).unwrap(), "second delete is a no-op");
+        assert!(!db.delete(999).unwrap());
+        assert_eq!(db.get(first.id).unwrap(), None);
+        assert!(db.find(Some("branch"), None, 10).unwrap().is_empty());
+        assert_eq!(db.count().unwrap(), 1);
+
+        // The remaining snippet is untouched and still searchable by tag.
+        assert_eq!(
+            ids(&db.find(Some("git"), None, 10).unwrap()),
+            vec![second.id]
+        );
+
+        // Ids are not reused after a delete.
+        let third = add(&db, "New one", "echo new", &[]);
+        assert!(third.id > second.id);
     }
 
     #[test]

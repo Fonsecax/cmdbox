@@ -9,6 +9,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
 use crate::db::Db;
+use crate::edit::{self, SnippetEdit};
 use crate::run;
 use app::{Action, App};
 
@@ -76,8 +77,36 @@ fn event_loop(terminal: &mut DefaultTerminal, db: &Db, shell: Option<&str>) -> R
                 run_in_real_terminal(terminal, db, shell, id, &cmd)?;
                 app.refresh(db)?;
             }
+            Action::Edit(id) => {
+                edit_in_editor(terminal, db, id)?;
+                app.refresh(db)?;
+            }
+            Action::Delete(id) => {
+                db.delete(id)?;
+                app.refresh(db)?;
+            }
         }
     }
+}
+
+/// Leave the alternate screen, open the snippet in `$EDITOR`, save the result
+/// if it changed, then reopen the TUI.
+fn edit_in_editor(terminal: &mut DefaultTerminal, db: &Db, id: i64) -> Result<()> {
+    let Some(snippet) = db.get(id)? else {
+        return Ok(());
+    };
+    let before = SnippetEdit::from_snippet(&snippet);
+    let template = edit::to_template(&before);
+
+    ratatui::restore();
+    let after = edit::open_editor(&template).and_then(|raw| edit::from_template(&raw))?;
+    if after != before {
+        db.update(id, &after.title, &after.cmd, &after.tags)?;
+    }
+
+    *terminal = ratatui::init();
+    terminal.clear()?;
+    Ok(())
 }
 
 /// Leave the alternate screen, run the command, wait for Enter, then reopen the TUI.

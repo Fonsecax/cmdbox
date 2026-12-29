@@ -60,6 +60,43 @@ pub enum Command {
         target: Vec<String>,
     },
 
+    /// Copy a snippet's command to the clipboard (by id or a query that matches exactly one)
+    Copy {
+        /// Snippet id, or words that identify a single snippet
+        #[arg(required = true, value_name = "ID|QUERY")]
+        target: Vec<String>,
+    },
+
+    /// Edit a snippet: pass flags for a quick change, or no flags to open $EDITOR
+    Edit {
+        /// Snippet id
+        #[arg(value_name = "ID")]
+        id: i64,
+        /// Replace the title
+        #[arg(long, value_name = "TEXT")]
+        title: Option<String>,
+        /// Replace the command
+        #[arg(long, value_name = "CMD")]
+        cmd: Option<String>,
+        /// Add a tag; repeat for more tags
+        #[arg(short, long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// Remove a tag; repeat for more tags
+        #[arg(long = "untag", value_name = "TAG")]
+        untag: Vec<String>,
+    },
+
+    /// Remove a snippet by id
+    #[command(visible_alias = "remove", alias = "delete")]
+    Rm {
+        /// Snippet id
+        #[arg(value_name = "ID")]
+        id: i64,
+        /// Do not ask for confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
+
     /// Import snippets from a bash history file or a JSON export
     Import {
         #[command(subcommand)]
@@ -175,6 +212,85 @@ mod tests {
     #[test]
     fn run_requires_a_target() {
         assert!(Cli::try_parse_from(["cmdbox", "run"]).is_err());
+    }
+
+    #[test]
+    fn parses_edit_flags() {
+        let cli = Cli::try_parse_from([
+            "cmdbox",
+            "edit",
+            "7",
+            "--title",
+            "New title",
+            "--cmd",
+            "echo new",
+            "-t",
+            "a",
+            "--tag",
+            "b",
+            "--untag",
+            "old",
+        ])
+        .unwrap();
+        match cli.command {
+            Some(Command::Edit {
+                id,
+                title,
+                cmd,
+                tags,
+                untag,
+            }) => {
+                assert_eq!(id, 7);
+                assert_eq!(title.as_deref(), Some("New title"));
+                assert_eq!(cmd.as_deref(), Some("echo new"));
+                assert_eq!(tags, vec!["a", "b"]);
+                assert_eq!(untag, vec!["old"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn edit_without_change_flags_is_valid_and_opens_the_editor() {
+        let cli = Cli::try_parse_from(["cmdbox", "edit", "3"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Edit {
+                id: 3,
+                title: None,
+                cmd: None,
+                tags,
+                untag,
+            }) if tags.is_empty() && untag.is_empty()
+        ));
+        assert!(
+            Cli::try_parse_from(["cmdbox", "edit"]).is_err(),
+            "id is required"
+        );
+    }
+
+    #[test]
+    fn parses_rm_with_aliases_and_copy() {
+        for name in ["rm", "remove", "delete"] {
+            let cli = Cli::try_parse_from(["cmdbox", name, "5", "--yes"]).unwrap();
+            assert!(matches!(
+                cli.command,
+                Some(Command::Rm { id: 5, yes: true })
+            ));
+        }
+        let cli = Cli::try_parse_from(["cmdbox", "rm", "5"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Rm { id: 5, yes: false })
+        ));
+        assert!(Cli::try_parse_from(["cmdbox", "rm"]).is_err());
+
+        let cli = Cli::try_parse_from(["cmdbox", "copy", "ghcr", "pull"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Copy { target }) if target == ["ghcr", "pull"]
+        ));
+        assert!(Cli::try_parse_from(["cmdbox", "copy"]).is_err());
     }
 
     #[test]

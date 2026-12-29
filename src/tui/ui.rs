@@ -7,7 +7,8 @@ use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use super::app::App;
 use crate::model::{now_epoch, truncate_chars};
 
-const FOOTER: &str = " ↑↓ select · Enter copy · Ctrl-R run · Esc clear/quit · Ctrl-C quit";
+const FOOTER: &str =
+    " ↑↓ select · Enter copy · Ctrl-R run · Ctrl-E edit · Ctrl-X remove · Esc quit";
 
 pub fn render(frame: &mut Frame, app: &App) {
     let [input_area, body_area, footer_area] = Layout::vertical([
@@ -25,7 +26,7 @@ pub fn render(frame: &mut Frame, app: &App) {
 
     render_list(frame, app, list_area);
     render_preview(frame, app, preview_area);
-    render_footer(frame, footer_area);
+    render_footer(frame, app, footer_area);
 }
 
 fn render_input(frame: &mut Frame, app: &App, area: Rect) {
@@ -128,7 +129,17 @@ fn render_preview(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(paragraph, area);
 }
 
-fn render_footer(frame: &mut Frame, area: Rect) {
+fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(id) = app.pending_delete {
+        let title = app
+            .selected_snippet()
+            .map(|snippet| truncate_chars(&snippet.title.replace('\n', " "), 32))
+            .unwrap_or_default();
+        let prompt = format!(" Remove #{id} `{title}`?  y confirm · n/Esc cancel");
+        let style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+        frame.render_widget(Paragraph::new(Span::styled(prompt, style)), area);
+        return;
+    }
     frame.render_widget(Paragraph::new(Span::raw(FOOTER).dim()), area);
 }
 
@@ -188,6 +199,33 @@ mod tests {
         assert!(screen.contains("Snippets (0)"), "screen:\n{screen}");
         assert!(screen.contains("No snippets yet"), "screen:\n{screen}");
         assert!(screen.contains("Enter copy"), "screen:\n{screen}");
+        assert!(screen.contains("Ctrl-E edit"), "screen:\n{screen}");
+        assert!(screen.contains("Ctrl-X remove"), "screen:\n{screen}");
+    }
+
+    #[test]
+    fn renders_delete_confirmation_instead_of_the_shortcuts() {
+        let mut app = App::new();
+        app.results = vec![crate::model::Snippet {
+            id: 7,
+            title: "Pull image from GHCR".into(),
+            cmd: "docker pull ghcr.io/org/app:latest".into(),
+            tags: vec![],
+            use_count: 0,
+            updated_at: now_epoch(),
+        }];
+        app.pending_delete = Some(7);
+        let screen = render_to_string(&app, 100, 24);
+        assert!(
+            screen.contains("Remove #7 `Pull image from GHCR`?"),
+            "screen:\n{screen}"
+        );
+        assert!(screen.contains("y confirm"), "screen:\n{screen}");
+        assert!(screen.contains("n/Esc cancel"), "screen:\n{screen}");
+        assert!(
+            !screen.contains("Ctrl-E edit"),
+            "footer is replaced by the prompt:\n{screen}"
+        );
     }
 
     #[test]
