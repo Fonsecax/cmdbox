@@ -4,6 +4,7 @@
 
 [![CI](https://github.com/Fonsecax/cmdbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Fonsecax/cmdbox/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Fonsecax/cmdbox)](https://github.com/Fonsecax/cmdbox/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/cmdbox.svg)](https://crates.io/crates/cmdbox)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 "Which command was it again to pull the image from GHCR / switch branches / run the tests?"
@@ -71,7 +72,7 @@ sha256sum -c cmdbox-*-x86_64-unknown-linux-gnu.sha256
 On macOS the binary is not notarized, so the first run may need
 `xattr -d com.apple.quarantine ./cmdbox`. Make sure `~/.local/bin` is on your `PATH`.
 
-### From source
+### With Cargo (crates.io)
 
 Requirements:
 
@@ -80,7 +81,13 @@ Requirements:
 - A C compiler (`gcc` or `clang`) and `make`, used to build the bundled SQLite. On Fedora:
   `sudo dnf install gcc`; on Debian/Ubuntu: `sudo apt install build-essential`.
 
-Install straight from git:
+```sh
+cargo install cmdbox --locked
+```
+
+The crate is published on [crates.io/crates/cmdbox](https://crates.io/crates/cmdbox).
+
+### From git or a local clone
 
 ```sh
 cargo install --git https://github.com/Fonsecax/cmdbox --locked
@@ -104,14 +111,16 @@ cargo install --path . --locked
 Ignored package `cmdbox v0.1.0` is already installed, use --force to override
 ```
 
-That is expected when you already have `cmdbox` 0.1.0 (also if you installed it earlier from a
-local clone). Reinstall with:
+That is expected when the version you are installing is already present (it also happens when
+you installed earlier from a local clone or from git). Reinstall/upgrade with the same source
+plus `--force`:
 
 ```sh
-cargo install --git https://github.com/Fonsecax/cmdbox --locked --force
+cargo install cmdbox --locked --force                                      # from crates.io
+cargo install --git https://github.com/Fonsecax/cmdbox --locked --force    # from git
 ```
 
-Once releases bump the version in `Cargo.toml`, a plain `cargo install --git ...` upgrades
+Once a newer version is published on crates.io, a plain `cargo install cmdbox` upgrades
 without `--force`. To remove cmdbox: `cargo uninstall cmdbox`.
 
 ### If `cmdbox` is not found
