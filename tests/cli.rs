@@ -854,7 +854,8 @@ fn copy_resolves_like_run_and_always_prints_the_command() {
     let id = sandbox.add("Echo marker", "echo cmdbox-copy-me", &[]);
     sandbox.add("List branches", "git branch -a", &[]);
 
-    // Without any display the clipboard is unavailable even on a desktop session.
+    // Without any display variables the X11/Wayland clipboard is out of reach on
+    // Linux, while macOS may still reach the pasteboard without a GUI session.
     let out = sandbox
         .cmd()
         .env_remove("DISPLAY")
@@ -872,7 +873,14 @@ fn copy_resolves_like_run_and_always_prints_the_command() {
         "echo cmdbox-copy-me\n"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("clipboard unavailable"), "stderr: {stderr}");
+    if cfg!(target_os = "linux") {
+        assert!(stderr.contains("clipboard unavailable"), "stderr: {stderr}");
+    } else {
+        assert!(
+            stderr.is_empty() || stderr.contains("clipboard unavailable"),
+            "unexpected stderr: {stderr}"
+        );
+    }
 
     // By a query that matches exactly one snippet.
     let out = sandbox
