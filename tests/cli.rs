@@ -849,7 +849,7 @@ fn rm_requires_yes_without_a_terminal_and_deletes_with_it() {
 }
 
 #[test]
-fn copy_resolves_like_run_and_prints_the_command_when_clipboard_is_unavailable() {
+fn copy_resolves_like_run_and_always_prints_the_command() {
     let sandbox = Sandbox::new();
     let id = sandbox.add("Echo marker", "echo cmdbox-copy-me", &[]);
     sandbox.add("List branches", "git branch -a", &[]);
